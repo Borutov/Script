@@ -1,0 +1,990 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index e3ae233..0468d32 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -17,11 +17,11 @@ android {
+     }
+     ndkVersion = "28.2.13676358"
+     defaultConfig {
+-        applicationId = "com.devwithzachary.completelinuxinstaller"
++        applicationId = "com.devwithzachary.completelinuxinstaller.mod"
+         minSdk = 24
+         targetSdk = 36
+         versionCode = 24
+-        versionName = "1.10.1"
++        versionName = "1.10.1-mod"
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+ 
+         buildConfigField("boolean", "IS_PLAY_STORE", isPlayStoreBuild.toString())
+diff --git a/app/src/main/java/com/devwithzachary/completelinuxinstaller/engine/desktop/DesktopModels.kt b/app/src/main/java/com/devwithzachary/completelinuxinstaller/engine/desktop/DesktopModels.kt
+index c70bdd1..c2c2d42 100644
+--- a/app/src/main/java/com/devwithzachary/completelinuxinstaller/engine/desktop/DesktopModels.kt
++++ b/app/src/main/java/com/devwithzachary/completelinuxinstaller/engine/desktop/DesktopModels.kt
+@@ -190,5 +190,96 @@ data class DesktopUiState(
+     val installedEnvironments: Set<DesktopEnvironment> = emptySet(),
+     val layoutPreset: DesktopLayoutPreset = DesktopLayoutPreset.DESKTOP_CLASSIC,
+     val toolbarShortcuts: List<DesktopToolbarShortcut> = DesktopToolbarShortcut.DEFAULT_SHORTCUTS,
+-    val isQuickKeysRibbonVisible: Boolean = true
++    val isQuickKeysRibbonVisible: Boolean = true,
++    val floatingButtons: List<FloatingKeyButton> = emptyList(),
++    val areFloatingButtonsVisible: Boolean = true
+ )
++
++
++/** Acoes disponiveis para os botoes flutuantes na tela do desktop. */
++enum class FloatingKeyAction(val id: String, val label: String, val description: String) {
++    ESC("esc", "ESC", "Tecla Escape"),
++    TAB("tab", "TAB", "Tecla Tab"),
++    ENTER("enter", "ENTER", "Tecla Enter"),
++    SPACE("space", "ESPAÇO", "Barra de espaço"),
++    BACKSPACE("backspace", "⌫", "Apagar (Backspace)"),
++    DEL("del", "DEL", "Tecla Delete"),
++    UP("up", "▲", "Seta para cima"),
++    DOWN("down", "▼", "Seta para baixo"),
++    LEFT("left", "◀", "Seta para esquerda"),
++    RIGHT("right", "▶", "Seta para direita"),
++    HOME("home", "HOME", "Tecla Home"),
++    END("end", "END", "Tecla End"),
++    PAGE_UP("pgup", "PGUP", "Page Up"),
++    PAGE_DOWN("pgdn", "PGDN", "Page Down"),
++    CTRL("ctrl", "CTRL", "Modificador Ctrl (fixo)"),
++    ALT("alt", "ALT", "Modificador Alt (fixo)"),
++    SHIFT("shift", "SHIFT", "Modificador Shift (fixo)"),
++    SUPER("super", "SUPER", "Tecla Super / Meta"),
++    CTRL_C("ctrl_c", "Ctrl+C", "Copiar"),
++    CTRL_V("ctrl_v", "Ctrl+V", "Colar"),
++    CTRL_Z("ctrl_z", "Ctrl+Z", "Desfazer"),
++    CTRL_S("ctrl_s", "Ctrl+S", "Salvar"),
++    ALT_TAB("alt_tab", "Alt+Tab", "Trocar de janela"),
++    ALT_F4("alt_f4", "Alt+F4", "Fechar janela"),
++    CTRL_ALT_T("ctrl_alt_t", "Term", "Abrir terminal (Ctrl+Alt+T)"),
++    F5("f5", "F5", "Atualizar"),
++    F11("f11", "F11", "Tela cheia do aplicativo"),
++    RIGHT_CLICK("right_click", "R-Click", "Clique direito no cursor");
++
++    companion object {
++        fun fromId(id: String): FloatingKeyAction? = entries.firstOrNull { it.id == id }
++    }
++}
++
++/**
++ * Botao flutuante desenhado sobre a tela do desktop.
++ * [actionId] e o id de um [FloatingKeyAction] ou "char:<c>" para uma tecla de caractere (ex.: "char:w").
++ * A posicao e guardada como fracao (0..1) da area disponivel, para funcionar em qualquer tamanho de tela.
++ */
++data class FloatingKeyButton(
++    val id: String,
++    val actionId: String,
++    val label: String,
++    val xFraction: Float,
++    val yFraction: Float
++) {
++    companion object {
++        fun serialize(buttons: List<FloatingKeyButton>): String {
++            val array = org.json.JSONArray()
++            buttons.forEach { b ->
++                array.put(
++                    org.json.JSONObject().apply {
++                        put("id", b.id)
++                        put("action", b.actionId)
++                        put("label", b.label)
++                        put("x", b.xFraction.toDouble())
++                        put("y", b.yFraction.toDouble())
++                    }
++                )
++            }
++            return array.toString()
++        }
++
++        fun deserialize(raw: String?): List<FloatingKeyButton> {
++            if (raw.isNullOrBlank()) return emptyList()
++            return try {
++                val array = org.json.JSONArray(raw)
++                (0 until array.length()).mapNotNull { i ->
++                    val o = array.optJSONObject(i) ?: return@mapNotNull null
++                    val action = o.optString("action")
++                    if (action.isBlank()) return@mapNotNull null
++                    FloatingKeyButton(
++                        id = o.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
++                        actionId = action,
++                        label = o.optString("label").ifBlank { action },
++                        xFraction = o.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f),
++                        yFraction = o.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
++                    )
++                }
++            } catch (e: org.json.JSONException) {
++                emptyList()
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/com/devwithzachary/completelinuxinstaller/engine/desktop/DesktopSessionManager.kt b/app/src/main/java/com/devwithzachary/completelinuxinstaller/engine/desktop/DesktopSessionManager.kt
+index d4f91e7..300f33a 100644
+--- a/app/src/main/java/com/devwithzachary/completelinuxinstaller/engine/desktop/DesktopSessionManager.kt
++++ b/app/src/main/java/com/devwithzachary/completelinuxinstaller/engine/desktop/DesktopSessionManager.kt
+@@ -45,6 +45,8 @@ class DesktopSessionManager(
+         private const val KEY_LAYOUT_PRESET = "layout_preset"
+         private const val KEY_TOOLBAR_SHORTCUTS = "toolbar_shortcuts"
+         private const val KEY_SHOW_QUICK_KEYS_RIBBON = "show_quick_keys_ribbon"
++        private const val KEY_FLOATING_BUTTONS = "floating_buttons"
++        private const val KEY_FLOATING_BUTTONS_VISIBLE = "floating_buttons_visible"
+         const val DEFAULT_VNC_PORT = 5901
+     }
+ 
+@@ -65,6 +67,8 @@ class DesktopSessionManager(
+         prefs.getString(KEY_TOOLBAR_SHORTCUTS, null)
+     )
+     private val savedQuickKeysRibbonVisible = prefs.getBoolean(KEY_SHOW_QUICK_KEYS_RIBBON, true)
++    private val savedFloatingButtons = FloatingKeyButton.deserialize(prefs.getString(KEY_FLOATING_BUTTONS, null))
++    private val savedFloatingButtonsVisible = prefs.getBoolean(KEY_FLOATING_BUTTONS_VISIBLE, true)
+     private val savedTouchModeName = prefs.getString(KEY_TOUCH_MODE, DesktopTouchMode.TRACKPAD.name)
+     private val initialTouchMode = try {
+         DesktopTouchMode.valueOf(savedTouchModeName ?: DesktopTouchMode.TRACKPAD.name)
+@@ -101,11 +105,18 @@ class DesktopSessionManager(
+             desktopEnvironment = savedDesktopEnv,
+             layoutPreset = savedLayoutPreset,
+             toolbarShortcuts = savedToolbarShortcuts,
+-            isQuickKeysRibbonVisible = savedQuickKeysRibbonVisible
++            isQuickKeysRibbonVisible = savedQuickKeysRibbonVisible,
++            floatingButtons = savedFloatingButtons,
++            areFloatingButtonsVisible = savedFloatingButtonsVisible
+         )
+     )
+     val desktopState: StateFlow<DesktopUiState> = _desktopState.asStateFlow()
+ 
++    // Tela cheia do desktop (esconde barras do Android e barras do app). Fica em um flow proprio
++    // para o MainAppContent observar sem recompor a cada mudanca do estado do desktop.
++    private val _isFullscreen = MutableStateFlow(false)
++    val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
++
+     private val _isDesktopRunning = MutableStateFlow(false)
+     val isDesktopRunning: StateFlow<Boolean> = _isDesktopRunning.asStateFlow()
+ 
+@@ -561,6 +572,89 @@ class DesktopSessionManager(
+         }
+     }
+ 
++    fun setFullscreen(enabled: Boolean) {
++        _isFullscreen.value = enabled
++    }
++
++    fun setFloatingButtonsVisible(visible: Boolean) {
++        prefs.edit().putBoolean(KEY_FLOATING_BUTTONS_VISIBLE, visible).apply()
++        _desktopState.update { it.copy(areFloatingButtonsVisible = visible) }
++    }
++
++    private fun updateFloatingButtons(buttons: List<FloatingKeyButton>) {
++        prefs.edit().putString(KEY_FLOATING_BUTTONS, FloatingKeyButton.serialize(buttons)).apply()
++        _desktopState.update { it.copy(floatingButtons = buttons) }
++    }
++
++    fun addFloatingButton(actionId: String, label: String) {
++        val current = _desktopState.value.floatingButtons
++        val index = current.size
++        val button = FloatingKeyButton(
++            id = java.util.UUID.randomUUID().toString(),
++            actionId = actionId,
++            label = label,
++            xFraction = (0.06f + 0.14f * (index % 6)).coerceAtMost(0.95f),
++            yFraction = (0.35f + 0.14f * ((index / 6) % 4)).coerceAtMost(0.95f)
++        )
++        updateFloatingButtons(current + button)
++        if (!_desktopState.value.areFloatingButtonsVisible) {
++            setFloatingButtonsVisible(true)
++        }
++    }
++
++    fun moveFloatingButton(id: String, xFraction: Float, yFraction: Float) {
++        val updated = _desktopState.value.floatingButtons.map {
++            if (it.id == id) it.copy(xFraction = xFraction.coerceIn(0f, 1f), yFraction = yFraction.coerceIn(0f, 1f)) else it
++        }
++        updateFloatingButtons(updated)
++    }
++
++    fun removeFloatingButton(id: String) {
++        updateFloatingButtons(_desktopState.value.floatingButtons.filterNot { it.id == id })
++    }
++
++    fun clearFloatingButtons() {
++        updateFloatingButtons(emptyList())
++    }
++
++    fun triggerFloatingAction(actionId: String) {
++        if (actionId.startsWith("char:")) {
++            val ch = actionId.removePrefix("char:").firstOrNull() ?: return
++            if (ch.code in 0x20..0x7E) sendSpecialKey(ch.code)
++            return
++        }
++        when (FloatingKeyAction.fromId(actionId) ?: return) {
++            FloatingKeyAction.ESC -> triggerToolbarShortcut(DesktopToolbarShortcut.ESC)
++            FloatingKeyAction.TAB -> triggerToolbarShortcut(DesktopToolbarShortcut.TAB)
++            FloatingKeyAction.ENTER -> triggerToolbarShortcut(DesktopToolbarShortcut.ENTER)
++            FloatingKeyAction.SPACE -> sendSpecialKey(' '.code)
++            FloatingKeyAction.BACKSPACE -> sendSpecialKey(VncKeyMapper.KEY_BACKSPACE)
++            FloatingKeyAction.DEL -> triggerToolbarShortcut(DesktopToolbarShortcut.DEL)
++            FloatingKeyAction.UP -> sendSpecialKey(VncKeyMapper.KEY_UP)
++            FloatingKeyAction.DOWN -> sendSpecialKey(VncKeyMapper.KEY_DOWN)
++            FloatingKeyAction.LEFT -> sendSpecialKey(VncKeyMapper.KEY_LEFT)
++            FloatingKeyAction.RIGHT -> sendSpecialKey(VncKeyMapper.KEY_RIGHT)
++            FloatingKeyAction.HOME -> sendSpecialKey(VncKeyMapper.KEY_HOME)
++            FloatingKeyAction.END -> sendSpecialKey(VncKeyMapper.KEY_END)
++            FloatingKeyAction.PAGE_UP -> sendSpecialKey(VncKeyMapper.KEY_PAGE_UP)
++            FloatingKeyAction.PAGE_DOWN -> sendSpecialKey(VncKeyMapper.KEY_PAGE_DOWN)
++            FloatingKeyAction.CTRL -> triggerToolbarShortcut(DesktopToolbarShortcut.CTRL)
++            FloatingKeyAction.ALT -> triggerToolbarShortcut(DesktopToolbarShortcut.ALT)
++            FloatingKeyAction.SHIFT -> triggerToolbarShortcut(DesktopToolbarShortcut.SHIFT)
++            FloatingKeyAction.SUPER -> triggerToolbarShortcut(DesktopToolbarShortcut.SUPER)
++            FloatingKeyAction.CTRL_C -> triggerToolbarShortcut(DesktopToolbarShortcut.CTRL_C)
++            FloatingKeyAction.CTRL_V -> triggerToolbarShortcut(DesktopToolbarShortcut.CTRL_V)
++            FloatingKeyAction.CTRL_Z -> triggerToolbarShortcut(DesktopToolbarShortcut.CTRL_Z)
++            FloatingKeyAction.CTRL_S -> triggerToolbarShortcut(DesktopToolbarShortcut.CTRL_S)
++            FloatingKeyAction.ALT_TAB -> triggerToolbarShortcut(DesktopToolbarShortcut.ALT_TAB)
++            FloatingKeyAction.ALT_F4 -> triggerToolbarShortcut(DesktopToolbarShortcut.ALT_F4)
++            FloatingKeyAction.CTRL_ALT_T -> triggerToolbarShortcut(DesktopToolbarShortcut.CTRL_ALT_T)
++            FloatingKeyAction.F5 -> triggerToolbarShortcut(DesktopToolbarShortcut.F5)
++            FloatingKeyAction.F11 -> triggerToolbarShortcut(DesktopToolbarShortcut.F11)
++            FloatingKeyAction.RIGHT_CLICK -> triggerToolbarShortcut(DesktopToolbarShortcut.RIGHT_CLICK)
++        }
++    }
++
+     fun triggerToolbarShortcut(shortcut: DesktopToolbarShortcut) {
+         when (shortcut) {
+             DesktopToolbarShortcut.CTRL -> toggleCtrl()
+diff --git a/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/MainAppContent.kt b/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/MainAppContent.kt
+index d0e927c..d1769dd 100644
+--- a/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/MainAppContent.kt
++++ b/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/MainAppContent.kt
+@@ -72,6 +72,7 @@ fun MainAppContent(viewModel: MainViewModel) {
+     val systemMetrics by viewModel.systemMetrics.collectAsStateWithLifecycle()
+     val containerMetrics by viewModel.containerMetrics.collectAsStateWithLifecycle()
+     val isDesktopRunning by viewModel.isDesktopRunning.collectAsStateWithLifecycle()
++    val isDesktopFullscreenRequested by viewModel.desktopSessionManager.isFullscreen.collectAsStateWithLifecycle()
+     val updateCheckResult by viewModel.updateCheckResult.collectAsStateWithLifecycle()
+ 
+     val isInitializing = dashboardState.isInitializing
+@@ -133,7 +134,8 @@ fun MainAppContent(viewModel: MainViewModel) {
+     } else {
+         val isTerminal = currentScreen == AppScreen.TERMINAL
+         val isDesktop = currentScreen == AppScreen.DESKTOP
+-        val isFullscreenScreen = currentScreen == AppScreen.WIZARD || currentScreen == AppScreen.WELCOME || currentScreen == AppScreen.WHATS_NEW || currentScreen == AppScreen.DONATE
++        val isDesktopFullscreen = isDesktop && isDesktopRunning && isDesktopFullscreenRequested
++        val isFullscreenScreen = currentScreen == AppScreen.WIZARD || currentScreen == AppScreen.WELCOME || currentScreen == AppScreen.WHATS_NEW || currentScreen == AppScreen.DONATE || isDesktopFullscreen
+ 
+         Box(
+             modifier = Modifier
+@@ -175,7 +177,9 @@ fun MainAppContent(viewModel: MainViewModel) {
+             val isDockedImeVisible = isDockedImeActive(imeBottomPx, systemBottomPx)
+             Scaffold(
+                 containerColor = if (isDesktop && isDesktopRunning) MaterialTheme.colorScheme.surfaceContainerLowest else MaterialTheme.colorScheme.background,
+-                contentWindowInsets = if (isTerminal || (isDesktop && isDesktopRunning)) {
++                contentWindowInsets = if (isDesktopFullscreen) {
++                    WindowInsets(0, 0, 0, 0)
++                } else if (isTerminal || (isDesktop && isDesktopRunning)) {
+                     if (isDockedImeVisible) WindowInsets(0, 0, 0, 0)
+                     else bottomSystemInsets
+                 } else {
+diff --git a/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/screens/desktop/DesktopScreen.kt b/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/screens/desktop/DesktopScreen.kt
+index ee44bfd..f0e9d84 100644
+--- a/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/screens/desktop/DesktopScreen.kt
++++ b/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/screens/desktop/DesktopScreen.kt
+@@ -1,6 +1,7 @@
+ package com.devwithzachary.completelinuxinstaller.ui.screens.desktop
+ 
+ import android.content.res.Configuration
++import android.app.Activity
+ import androidx.activity.compose.BackHandler
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.layout.Arrangement
+@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.PaddingValues
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.Spacer
+ import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.displayCutout
++import androidx.compose.foundation.layout.windowInsetsPadding
+ import androidx.compose.foundation.layout.asPaddingValues
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.fillMaxWidth
+@@ -62,6 +65,7 @@ import androidx.compose.material3.Switch
+ import androidx.compose.material3.Text
+ import androidx.compose.material3.TextButton
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.DisposableEffect
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.collectAsState
+ import androidx.compose.runtime.getValue
+@@ -82,6 +86,10 @@ import androidx.compose.ui.layout.onSizeChanged
+ import androidx.compose.ui.platform.LocalConfiguration
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
++import androidx.compose.ui.platform.LocalView
++import androidx.core.view.WindowCompat
++import androidx.core.view.WindowInsetsCompat
++import androidx.core.view.WindowInsetsControllerCompat
+ import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
+@@ -121,9 +129,12 @@ fun DesktopScreen(
+     val state by desktopSessionManager.desktopState.collectAsState()
+     val isRunning by desktopSessionManager.isDesktopRunning.collectAsState()
+     val x11Server by desktopSessionManager.x11Server.collectAsState()
++    val isFullscreen by desktopSessionManager.isFullscreen.collectAsState()
+ 
+     var showKeyboard by remember { mutableStateOf(false) }
+     var showShortcutCustomizer by remember { mutableStateOf(false) }
++    var showFloatingPicker by remember { mutableStateOf(false) }
++    var isFloatingEditMode by remember { mutableStateOf(false) }
+ 
+     val configuration = LocalConfiguration.current
+     val density = LocalDensity.current
+@@ -177,6 +188,43 @@ fun DesktopScreen(
+         desktopSessionManager.stopDesktopSession()
+     }
+ 
++    // Registrado depois do BackHandler acima para ter prioridade: em tela cheia, "voltar" so sai da tela cheia.
++    BackHandler(enabled = isRunning && isFullscreen) {
++        desktopSessionManager.setFullscreen(false)
++    }
++
++    LaunchedEffect(isRunning) {
++        if (!isRunning && isFullscreen) {
++            desktopSessionManager.setFullscreen(false)
++        }
++        if (!isRunning) {
++            isFloatingEditMode = false
++        }
++    }
++
++    val hostView = LocalView.current
++    DisposableEffect(isFullscreen, isRunning) {
++        val window = (hostView.context as? Activity)?.window
++        val controller = window?.let { WindowCompat.getInsetsController(it, hostView) }
++        if (isFullscreen && isRunning && controller != null) {
++            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
++            controller.hide(WindowInsetsCompat.Type.systemBars())
++        }
++        onDispose {
++            controller?.show(WindowInsetsCompat.Type.systemBars())
++        }
++    }
++
++    val toggleKeyboardAction: () -> Unit = {
++        showKeyboard = !showKeyboard
++        if (showKeyboard) {
++            focusRequester.requestFocus()
++            keyboardController?.show()
++        } else {
++            keyboardController?.hide()
++        }
++    }
++
+     LaunchedEffect(containers, defaultContainerId) {
+         if (state.activeContainerId == null && containers.isNotEmpty()) {
+             val target = containers.find { it.id == defaultContainerId } ?: containers.first()
+@@ -203,7 +251,7 @@ fun DesktopScreen(
+                 }
+         ) {
+             Column(modifier = Modifier.fillMaxSize()) {
+-                DesktopTopBar(
++                if (!isFullscreen) DesktopTopBar(
+                     state = state,
+                     effectiveResolution = desktopSessionManager.getEffectiveResolution(state.resolution),
+                     onToggleKeyboard = {
+@@ -241,6 +289,13 @@ fun DesktopScreen(
+                         desktopSessionManager.setQuickKeysRibbonVisible(!state.isQuickKeysRibbonVisible)
+                     },
+                     onCustomizeShortcutsClick = { showShortcutCustomizer = true },
++                    isFloatingEditMode = isFloatingEditMode,
++                    onEnterFullscreen = { desktopSessionManager.setFullscreen(true) },
++                    onAddFloatingButtonClick = { showFloatingPicker = true },
++                    onToggleFloatingEditMode = { isFloatingEditMode = !isFloatingEditMode },
++                    onToggleFloatingButtons = {
++                        desktopSessionManager.setFloatingButtonsVisible(!state.areFloatingButtonsVisible)
++                    },
+                     onSwitchUser = { user -> desktopSessionManager.restartDesktopSessionWithUser(user) },
+                     onRestartSession = { desktopSessionManager.restartDesktopSession() },
+                     onStopSession = { desktopSessionManager.stopDesktopSession() }
+@@ -271,6 +326,29 @@ fun DesktopScreen(
+                         )
+                     }
+ 
++                    if (state.areFloatingButtonsVisible || isFloatingEditMode) {
++                        FloatingKeyButtonsLayer(
++                            buttons = state.floatingButtons,
++                            isEditMode = isFloatingEditMode,
++                            isCtrlActive = state.isCtrlActive,
++                            isAltActive = state.isAltActive,
++                            isShiftActive = state.isShiftActive,
++                            onTrigger = { actionId -> desktopSessionManager.triggerFloatingAction(actionId) },
++                            onMoveFinished = { id, x, y -> desktopSessionManager.moveFloatingButton(id, x, y) },
++                            onRemove = { id -> desktopSessionManager.removeFloatingButton(id) }
++                        )
++                    }
++
++                    if (isFloatingEditMode) {
++                        FloatingEditBanner(
++                            onAdd = { showFloatingPicker = true },
++                            onDone = { isFloatingEditMode = false },
++                            modifier = Modifier
++                                .align(Alignment.TopCenter)
++                                .padding(top = 8.dp)
++                        )
++                    }
++
+                     if (state.sessionStatus == DesktopStatus.STARTING_SERVER) {
+                         Box(
+                             modifier = Modifier
+@@ -311,7 +389,7 @@ fun DesktopScreen(
+                     }
+                 }
+ 
+-                if (state.isQuickKeysRibbonVisible) {
++                if (state.isQuickKeysRibbonVisible && !isFullscreen) {
+                     DesktopQuickKeysRibbon(
+                         state = state,
+                         onToggleCtrl = { desktopSessionManager.toggleCtrl() },
+@@ -324,6 +402,33 @@ fun DesktopScreen(
+                 }
+             }
+ 
++            if (isFullscreen) {
++                DesktopFullscreenHandle(
++                    areFloatingButtonsVisible = state.areFloatingButtonsVisible,
++                    isFloatingEditMode = isFloatingEditMode,
++                    onExitFullscreen = { desktopSessionManager.setFullscreen(false) },
++                    onToggleKeyboard = toggleKeyboardAction,
++                    onAddButton = { showFloatingPicker = true },
++                    onToggleEditMode = { isFloatingEditMode = !isFloatingEditMode },
++                    onToggleButtonsVisible = {
++                        desktopSessionManager.setFloatingButtonsVisible(!state.areFloatingButtonsVisible)
++                    },
++                    modifier = Modifier
++                        .align(Alignment.TopEnd)
++                        .windowInsetsPadding(WindowInsets.displayCutout)
++                        .padding(6.dp)
++                )
++            }
++
++            if (showFloatingPicker) {
++                FloatingButtonPickerSheet(
++                    existingCount = state.floatingButtons.size,
++                    onAdd = { actionId, label -> desktopSessionManager.addFloatingButton(actionId, label) },
++                    onClearAll = { desktopSessionManager.clearFloatingButtons() },
++                    onDismiss = { showFloatingPicker = false }
++                )
++            }
++
+             if (showShortcutCustomizer) {
+                 DesktopShortcutCustomizerSheet(
+                     enabledShortcuts = state.toolbarShortcuts,
+diff --git a/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/screens/desktop/DesktopToolbar.kt b/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/screens/desktop/DesktopToolbar.kt
+index c469316..bd6cb6d 100644
+--- a/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/screens/desktop/DesktopToolbar.kt
++++ b/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/screens/desktop/DesktopToolbar.kt
+@@ -23,12 +23,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
++import androidx.compose.material.icons.rounded.Add
+ import androidx.compose.material.icons.rounded.ArrowDownward
+ import androidx.compose.material.icons.rounded.ArrowUpward
+ import androidx.compose.material.icons.rounded.AspectRatio
+ import androidx.compose.material.icons.rounded.Check
+ import androidx.compose.material.icons.rounded.Close
++import androidx.compose.material.icons.rounded.Edit
+ import androidx.compose.material.icons.rounded.FitScreen
++import androidx.compose.material.icons.rounded.Fullscreen
+ import androidx.compose.material.icons.rounded.Keyboard
+ import androidx.compose.material.icons.rounded.KeyboardHide
+ import androidx.compose.material.icons.rounded.MoreVert
+@@ -37,6 +40,8 @@ import androidx.compose.material.icons.rounded.Person
+ import androidx.compose.material.icons.rounded.PowerSettingsNew
+ import androidx.compose.material.icons.rounded.Refresh
+ import androidx.compose.material.icons.rounded.TouchApp
++import androidx.compose.material.icons.rounded.Visibility
++import androidx.compose.material.icons.rounded.VisibilityOff
+ import androidx.compose.material.icons.rounded.Tune
+ import androidx.compose.material.icons.rounded.ZoomOutMap
+ import androidx.compose.material3.Button
+@@ -87,6 +92,11 @@ fun DesktopTopBar(
+     onChangeLayoutPreset: (DesktopLayoutPreset) -> Unit = {},
+     onToggleQuickKeysRibbon: () -> Unit = {},
+     onCustomizeShortcutsClick: () -> Unit = {},
++    isFloatingEditMode: Boolean = false,
++    onEnterFullscreen: () -> Unit = {},
++    onAddFloatingButtonClick: () -> Unit = {},
++    onToggleFloatingEditMode: () -> Unit = {},
++    onToggleFloatingButtons: () -> Unit = {},
+     onSwitchUser: (String) -> Unit = {},
+     onRestartSession: () -> Unit,
+     onStopSession: () -> Unit,
+@@ -253,6 +263,47 @@ fun DesktopTopBar(
+                                 onToggleQuickKeysRibbon()
+                             }
+                         )
++                        DropdownMenuItem(
++                            text = { Text("Tela cheia") },
++                            leadingIcon = { Icon(Icons.Rounded.Fullscreen, contentDescription = null) },
++                            onClick = {
++                                showMenu = false
++                                onEnterFullscreen()
++                            }
++                        )
++                        DropdownMenuItem(
++                            text = { Text("Adicionar botão na tela") },
++                            leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
++                            onClick = {
++                                showMenu = false
++                                onAddFloatingButtonClick()
++                            }
++                        )
++                        DropdownMenuItem(
++                            text = { Text(if (isFloatingEditMode) "Concluir edição dos botões" else "Mover/remover botões") },
++                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
++                            onClick = {
++                                showMenu = false
++                                onToggleFloatingEditMode()
++                            }
++                        )
++                        DropdownMenuItem(
++                            text = {
++                                Text(
++                                    if (state.areFloatingButtonsVisible) "Esconder botões da tela" else "Mostrar botões da tela"
++                                )
++                            },
++                            leadingIcon = {
++                                Icon(
++                                    imageVector = if (state.areFloatingButtonsVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
++                                    contentDescription = null
++                                )
++                            },
++                            onClick = {
++                                showMenu = false
++                                onToggleFloatingButtons()
++                            }
++                        )
+                         if (state.availableUsers.size > 1) {
+                             DropdownMenuItem(
+                                 text = { Text("Switch User (${state.selectedUser})") },
+diff --git a/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/screens/desktop/FloatingKeyButtons.kt b/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/screens/desktop/FloatingKeyButtons.kt
+new file mode 100644
+index 0000000..651df67
+--- /dev/null
++++ b/app/src/main/java/com/devwithzachary/completelinuxinstaller/ui/screens/desktop/FloatingKeyButtons.kt
+@@ -0,0 +1,395 @@
++package com.devwithzachary.completelinuxinstaller.ui.screens.desktop
++
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.gestures.detectDragGestures
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.BoxWithConstraints
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.ExperimentalLayoutApi
++import androidx.compose.foundation.layout.FlowRow
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.offset
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.rounded.Add
++import androidx.compose.material.icons.rounded.Close
++import androidx.compose.material.icons.rounded.Edit
++import androidx.compose.material.icons.rounded.FullscreenExit
++import androidx.compose.material.icons.rounded.Keyboard
++import androidx.compose.material.icons.rounded.Visibility
++import androidx.compose.material.icons.rounded.VisibilityOff
++import androidx.compose.material3.Button
++import androidx.compose.material3.DropdownMenu
++import androidx.compose.material3.DropdownMenuItem
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.FilterChip
++import androidx.compose.material3.Icon
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Surface
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.key
++import androidx.compose.runtime.mutableFloatStateOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.alpha
++import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextAlign
++import androidx.compose.ui.unit.IntOffset
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import com.devwithzachary.completelinuxinstaller.engine.desktop.FloatingKeyAction
++import com.devwithzachary.completelinuxinstaller.engine.desktop.FloatingKeyButton
++import com.devwithzachary.completelinuxinstaller.ui.designsystem.LoaBottomSheet
++import com.devwithzachary.completelinuxinstaller.ui.designsystem.LoaSectionHeader
++import com.devwithzachary.completelinuxinstaller.ui.theme.LoaMonoTextStyle
++import kotlin.math.roundToInt
++
++private val FloatingButtonSize = 52.dp
++
++private fun fractionOf(position: Float, maxPosition: Float): Float =
++    if (maxPosition > 0f) (position / maxPosition).coerceIn(0f, 1f) else 0f
++
++/**
++ * Camada com os botoes flutuantes desenhados sobre o desktop.
++ * Fora do modo de edicao, tocar no botao envia a tecla. No modo de edicao, arrastar move o botao
++ * e o "x" remove.
++ */
++@Composable
++fun FloatingKeyButtonsLayer(
++    buttons: List<FloatingKeyButton>,
++    isEditMode: Boolean,
++    isCtrlActive: Boolean,
++    isAltActive: Boolean,
++    isShiftActive: Boolean,
++    onTrigger: (String) -> Unit,
++    onMoveFinished: (String, Float, Float) -> Unit,
++    onRemove: (String) -> Unit,
++    modifier: Modifier = Modifier
++) {
++    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
++        val density = LocalDensity.current
++        val areaWidthPx = with(density) { maxWidth.toPx() }
++        val areaHeightPx = with(density) { maxHeight.toPx() }
++        val buttonSizePx = with(density) { FloatingButtonSize.toPx() }
++        val maxX = (areaWidthPx - buttonSizePx).coerceAtLeast(0f)
++        val maxY = (areaHeightPx - buttonSizePx).coerceAtLeast(0f)
++
++        buttons.forEach { button ->
++            key(button.id) {
++                val isActive = when (button.actionId) {
++                    FloatingKeyAction.CTRL.id -> isCtrlActive
++                    FloatingKeyAction.ALT.id -> isAltActive
++                    FloatingKeyAction.SHIFT.id -> isShiftActive
++                    else -> false
++                }
++                FloatingKeyButtonItem(
++                    button = button,
++                    isEditMode = isEditMode,
++                    isActive = isActive,
++                    maxX = maxX,
++                    maxY = maxY,
++                    onTrigger = onTrigger,
++                    onMoveFinished = onMoveFinished,
++                    onRemove = onRemove
++                )
++            }
++        }
++    }
++}
++
++@Composable
++private fun FloatingKeyButtonItem(
++    button: FloatingKeyButton,
++    isEditMode: Boolean,
++    isActive: Boolean,
++    maxX: Float,
++    maxY: Float,
++    onTrigger: (String) -> Unit,
++    onMoveFinished: (String, Float, Float) -> Unit,
++    onRemove: (String) -> Unit
++) {
++    var posX by remember(button.id, button.xFraction, maxX) { mutableFloatStateOf(button.xFraction * maxX) }
++    var posY by remember(button.id, button.yFraction, maxY) { mutableFloatStateOf(button.yFraction * maxY) }
++
++    val containerColor = if (isActive) {
++        MaterialTheme.colorScheme.secondaryContainer
++    } else {
++        MaterialTheme.colorScheme.surfaceContainerHighest
++    }
++    val contentColor = if (isActive) {
++        MaterialTheme.colorScheme.onSecondaryContainer
++    } else {
++        MaterialTheme.colorScheme.onSurface
++    }
++    val borderColor = if (isEditMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
++
++    Box(
++        modifier = Modifier
++            .offset { IntOffset(posX.roundToInt(), posY.roundToInt()) }
++            .size(FloatingButtonSize)
++            .alpha(if (isEditMode) 0.95f else 0.7f)
++            .background(containerColor, CircleShape)
++            .border(width = if (isEditMode) 2.dp else 1.dp, color = borderColor, shape = CircleShape)
++            .then(
++                if (isEditMode) {
++                    Modifier.pointerInput(button.id, maxX, maxY) {
++                        detectDragGestures(
++                            onDragEnd = {
++                                onMoveFinished(button.id, fractionOf(posX, maxX), fractionOf(posY, maxY))
++                            },
++                            onDragCancel = {
++                                onMoveFinished(button.id, fractionOf(posX, maxX), fractionOf(posY, maxY))
++                            }
++                        ) { change, dragAmount ->
++                            change.consume()
++                            posX = (posX + dragAmount.x).coerceIn(0f, maxX)
++                            posY = (posY + dragAmount.y).coerceIn(0f, maxY)
++                        }
++                    }
++                } else {
++                    Modifier.clickable { onTrigger(button.actionId) }
++                }
++            ),
++        contentAlignment = Alignment.Center
++    ) {
++        Text(
++            text = button.label,
++            color = contentColor,
++            textAlign = TextAlign.Center,
++            maxLines = 1,
++            softWrap = false,
++            style = LoaMonoTextStyle.copy(
++                fontSize = if (button.label.length > 4) 10.sp else 14.sp,
++                fontWeight = FontWeight.Bold
++            )
++        )
++        if (isEditMode) {
++            Box(
++                modifier = Modifier
++                    .align(Alignment.TopEnd)
++                    .size(22.dp)
++                    .background(MaterialTheme.colorScheme.error, CircleShape)
++                    .clickable { onRemove(button.id) },
++                contentAlignment = Alignment.Center
++            ) {
++                Icon(
++                    imageVector = Icons.Rounded.Close,
++                    contentDescription = "Remover botão",
++                    tint = MaterialTheme.colorScheme.onError,
++                    modifier = Modifier.size(14.dp)
++                )
++            }
++        }
++    }
++}
++
++/** Faixa mostrada no topo enquanto os botoes estao em modo de edicao. */
++@Composable
++fun FloatingEditBanner(
++    onAdd: () -> Unit,
++    onDone: () -> Unit,
++    modifier: Modifier = Modifier
++) {
++    Surface(
++        shape = RoundedCornerShape(16.dp),
++        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
++        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
++        modifier = modifier
++    ) {
++        Row(
++            verticalAlignment = Alignment.CenterVertically,
++            modifier = Modifier.padding(start = 12.dp, end = 4.dp)
++        ) {
++            Text(
++                text = "Arraste os botões",
++                style = MaterialTheme.typography.labelMedium
++            )
++            TextButton(onClick = onAdd) { Text("+ Novo") }
++            TextButton(onClick = onDone) { Text("Concluir") }
++        }
++    }
++}
++
++/** Seletor para criar um novo botao na tela. */
++@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
++@Composable
++fun FloatingButtonPickerSheet(
++    existingCount: Int,
++    onAdd: (String, String) -> Unit,
++    onClearAll: () -> Unit,
++    onDismiss: () -> Unit
++) {
++    var customKey by remember { mutableStateOf("") }
++
++    LoaBottomSheet(
++        onDismissRequest = onDismiss,
++        title = "Botões na tela",
++        subtitle = "Toque em uma tecla para criar o botão e depois arraste para posicionar"
++    ) {
++        Column(
++            modifier = Modifier.verticalScroll(rememberScrollState()),
++            verticalArrangement = Arrangement.spacedBy(12.dp)
++        ) {
++            LoaSectionHeader(title = "Teclas e atalhos")
++            FlowRow(
++                modifier = Modifier.fillMaxWidth(),
++                horizontalArrangement = Arrangement.spacedBy(8.dp),
++                verticalArrangement = Arrangement.spacedBy(6.dp)
++            ) {
++                FloatingKeyAction.entries.forEach { action ->
++                    FilterChip(
++                        selected = false,
++                        onClick = { onAdd(action.id, action.label) },
++                        label = { Text(action.label) }
++                    )
++                }
++            }
++
++            LoaSectionHeader(title = "Tecla de caractere (letra, número ou símbolo)")
++            Row(
++                modifier = Modifier.fillMaxWidth(),
++                verticalAlignment = Alignment.CenterVertically,
++                horizontalArrangement = Arrangement.spacedBy(8.dp)
++            ) {
++                OutlinedTextField(
++                    value = customKey,
++                    onValueChange = { customKey = it.takeLast(1) },
++                    singleLine = true,
++                    label = { Text("1 caractere") },
++                    modifier = Modifier.weight(1f)
++                )
++                Button(
++                    enabled = customKey.firstOrNull()?.let { it.code in 0x21..0x7E } == true,
++                    onClick = {
++                        val ch = customKey.firstOrNull()
++                        if (ch != null && ch.code in 0x21..0x7E) {
++                            onAdd("char:${ch.lowercaseChar()}", ch.uppercaseChar().toString())
++                            customKey = ""
++                        }
++                    }
++                ) {
++                    Text("Adicionar")
++                }
++            }
++
++            Row(
++                modifier = Modifier.fillMaxWidth(),
++                horizontalArrangement = Arrangement.SpaceBetween,
++                verticalAlignment = Alignment.CenterVertically
++            ) {
++                TextButton(onClick = onClearAll, enabled = existingCount > 0) {
++                    Text("Remover todos ($existingCount)")
++                }
++                Button(onClick = onDismiss) {
++                    Text("Concluir")
++                }
++            }
++        }
++    }
++}
++
++/**
++ * Botao pequeno e translucido mostrado no canto da tela quando o desktop esta em tela cheia.
++ * Abre um menu para sair da tela cheia e gerenciar os botoes na tela.
++ */
++@Composable
++fun DesktopFullscreenHandle(
++    areFloatingButtonsVisible: Boolean,
++    isFloatingEditMode: Boolean,
++    onExitFullscreen: () -> Unit,
++    onToggleKeyboard: () -> Unit,
++    onAddButton: () -> Unit,
++    onToggleEditMode: () -> Unit,
++    onToggleButtonsVisible: () -> Unit,
++    modifier: Modifier = Modifier
++) {
++    var expanded by remember { mutableStateOf(false) }
++
++    Box(modifier = modifier) {
++        Surface(
++            onClick = { expanded = true },
++            shape = CircleShape,
++            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
++            contentColor = MaterialTheme.colorScheme.onSurface,
++            modifier = Modifier.size(36.dp)
++        ) {
++            Box(contentAlignment = Alignment.Center) {
++                Icon(
++                    imageVector = Icons.Rounded.FullscreenExit,
++                    contentDescription = "Menu da tela cheia",
++                    modifier = Modifier.size(20.dp)
++                )
++            }
++        }
++
++        DropdownMenu(
++            expanded = expanded,
++            onDismissRequest = { expanded = false }
++        ) {
++            DropdownMenuItem(
++                text = { Text("Sair da tela cheia") },
++                leadingIcon = { Icon(Icons.Rounded.FullscreenExit, contentDescription = null) },
++                onClick = {
++                    expanded = false
++                    onExitFullscreen()
++                }
++            )
++            DropdownMenuItem(
++                text = { Text("Teclado") },
++                leadingIcon = { Icon(Icons.Rounded.Keyboard, contentDescription = null) },
++                onClick = {
++                    expanded = false
++                    onToggleKeyboard()
++                }
++            )
++            DropdownMenuItem(
++                text = { Text("Adicionar botão na tela") },
++                leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
++                onClick = {
++                    expanded = false
++                    onAddButton()
++                }
++            )
++            DropdownMenuItem(
++                text = { Text(if (isFloatingEditMode) "Concluir edição dos botões" else "Mover/remover botões") },
++                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
++                onClick = {
++                    expanded = false
++                    onToggleEditMode()
++                }
++            )
++            DropdownMenuItem(
++                text = { Text(if (areFloatingButtonsVisible) "Esconder botões da tela" else "Mostrar botões da tela") },
++                leadingIcon = {
++                    Icon(
++                        imageVector = if (areFloatingButtonsVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
++                        contentDescription = null
++                    )
++                },
++                onClick = {
++                    expanded = false
++                    onToggleButtonsVisible()
++                }
++            )
++        }
++    }
++}
+diff --git a/app/src/main/res/values-de/strings.xml b/app/src/main/res/values-de/strings.xml
+index 838c25d..f34f4cb 100644
+--- a/app/src/main/res/values-de/strings.xml
++++ b/app/src/main/res/values-de/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">Linux Installer</string>
++    <string name="app_name">Linux Installer Mod</string>
+     <string name="app_title">Complete Linux Installer</string>
+     <string name="app_tagline">PRoot-basierender Linux Container-Mnager für Android</string>
+     <string name="app_tagline_hero">PRoot-basierender Linux Image-Manager für nicht-gerootete Android-Geräte.</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index e293c72..3aaf4f2 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">Linux Installer</string>
++    <string name="app_name">Linux Installer Mod</string>
+     <string name="app_title">Complete Linux Installer</string>
+     <string name="app_tagline">PRoot-based Linux container manager for Android</string>
+     <string name="app_tagline_hero">PRoot-based Linux image manager for non-rooted Android devices.</string>
